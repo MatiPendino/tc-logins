@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TC Login Tracker
  * Description: Adds an admin page showing all users who accepted T&C and logged in, and XLSX export
- * Version: 1.0.1
+ * Version: 1.1.0
  * Author: Mappek
  */
 
@@ -30,6 +30,16 @@ function tc_logins_register_acceptance($user_login, $user) {
 }
 
 
+// Track checkout T&C acceptance (WooCommerce)
+add_action('woocommerce_checkout_order_processed', 'tc_logins_checkout_acceptance', 10, 3);
+function tc_logins_checkout_acceptance($order_id, $posted_data, $order) {
+    if (isset($_POST['terms']) || isset($_POST['terms-field'])) {
+        update_post_meta($order_id, '_checkout_tc_accepted', true);
+        update_post_meta($order_id, '_checkout_tc_date', current_time('mysql'));
+    }
+}
+
+
 // Admin menu item
 add_action('admin_menu', 'tc_logins_menu_item');
 function tc_logins_menu_item() {
@@ -44,25 +54,63 @@ function tc_logins_menu_item() {
     );
 }
 
-// Get all users who accepted T&C
+// Get all users who accepted T&C (both Register and Checkout)
 function tc_logins_get_users() {
+    $rows = [];
+
+    // Get Registration T&C records (existing user meta)
     $users = get_users([
         'meta_key' => 'accepted_tc',
         'meta_value' => true,
         'number' => -1,
     ]);
 
-    $rows = [];
-
     foreach ($users as $user) {
         $rows[] = [
             'display_name' => $user->display_name,
             'user_email' => $user->user_email,
-            'accepted_tc' => 'Yes',
+            'tc_type' => 'T&C Register',
             'accepted_tc_date' => get_user_meta($user->ID, 'accepted_tc_date', true),
             'last_login' => get_user_meta($user->ID, 'last_login', true),
         ];
     }
+
+    // Get Checkout T&C records
+    if (function_exists('wc_get_orders')) {
+        $orders = wc_get_orders([
+            'limit' => -1,
+            'meta_key' => '_checkout_tc_accepted',
+            'meta_value' => true,
+        ]);
+
+        foreach ($orders as $order) {
+            $user_id = $order->get_user_id();
+            
+            // Get user info, from user profile if logged in or billing info for guests
+            if ($user_id) {
+                $user = get_user_by('ID', $user_id);
+                $display_name = $user ? $user->display_name : $order->get_billing_first_name() . ' ' . $order->get_billing_last_name();
+                $user_email = $user ? $user->user_email : $order->get_billing_email();
+                $last_login = get_user_meta($user_id, 'last_login', true);
+            } else {
+                $display_name = trim($order->get_billing_first_name() . ' ' . $order->get_billing_last_name());
+                $user_email = $order->get_billing_email();
+                $last_login = '';
+            }
+
+            $rows[] = [
+                'display_name' => $display_name ?: 'Guest',
+                'user_email' => $user_email,
+                'tc_type' => 'T&C Checkout',
+                'accepted_tc_date' => get_post_meta($order->get_id(), '_checkout_tc_date', true),
+                'last_login' => $last_login,
+            ];
+        }
+    }
+
+    usort($rows, function($a, $b) {
+        return strtotime($b['accepted_tc_date'] ?: '1970-01-01') - strtotime($a['accepted_tc_date'] ?: '1970-01-01');
+    });
 
     return $rows;
 }
@@ -81,11 +129,11 @@ function tc_logins_export_xlsx() {
     $rows = tc_logins_get_users();
 
     // Headers row
-    $header = ['User', 'Email', 'Accepted T&C', 'Accepted Date', 'Last Login'];
+    $header = ['User', 'Email', 'T&C Type', 'Accepted Date', 'Last Login'];
     array_unshift($rows, [
         'display_name'     => $header[0],
         'user_email'       => $header[1],
-        'accepted_tc'      => $header[2],
+        'tc_type'          => $header[2],
         'accepted_tc_date' => $header[3],
         'last_login'       => $header[4],
     ]);
@@ -206,7 +254,7 @@ function tc_logins_page() {
                 <tr>
                     <th>User</th>
                     <th>Email</th>
-                    <th>Accepted T&C</th>
+                    <th>T&C Type</th>
                     <th>Accepted Date</th>
                     <th>Last Login</th>
                 </tr>
@@ -219,7 +267,7 @@ function tc_logins_page() {
                     <tr>
                         <td><?php echo esc_html($row['display_name']); ?></td>
                         <td><?php echo esc_html($row['user_email']); ?></td>
-                        <td><?php echo esc_html($row['accepted_tc']); ?></td>
+                        <td><?php echo esc_html($row['tc_type']); ?></td>
                         <td><?php echo esc_html($row['accepted_tc_date'] ?: '-'); ?></td>
                         <td><?php echo esc_html($row['last_login'] ?: '-'); ?></td>
                     </tr>
