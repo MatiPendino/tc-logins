@@ -2,7 +2,7 @@
 /**
  * Plugin Name: TC Login Tracker
  * Description: Adds an admin page showing all users who accepted T&C and logged in, and XLSX export
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Mappek
  */
 
@@ -37,6 +37,38 @@ function tc_logins_checkout_acceptance($order_id, $posted_data, $order) {
         update_post_meta($order_id, '_checkout_tc_accepted', true);
         update_post_meta($order_id, '_checkout_tc_date', current_time('mysql'));
     }
+}
+
+
+// Track Lead form T&C acceptance from Fluent Forms,  Form ID 3
+add_action('fluentform/submission_inserted', 'tc_logins_lead_acceptance', 10, 3);
+function tc_logins_lead_acceptance($entryId, $formData, $form) {
+    if ($form->id != 3) {
+        return;
+    }
+
+    if (empty($formData['terms-n-condition'])) {
+        return;
+    }
+
+    $name = '';
+    if (!empty($formData['names']['first_name'])) {
+        $name = sanitize_text_field($formData['names']['first_name']);
+    }
+
+    $email = !empty($formData['email']) ? sanitize_email($formData['email']) : '';
+    $phone = !empty($formData['telefono']) ? sanitize_text_field($formData['telefono']) : '';
+
+    $record = [
+        'display_name' => $name,
+        'user_email' => $email,
+        'phone' => $phone,
+        'accepted_tc_date' => current_time('mysql'),
+    ];
+
+    $records = get_option('tc_logins_lead_records', []);
+    $records[] = $record;
+    update_option('tc_logins_lead_records', $records);
 }
 
 
@@ -108,6 +140,18 @@ function tc_logins_get_users() {
         }
     }
 
+    // Get Lead T&C records
+    $lead_records = get_option('tc_logins_lead_records', []);
+    foreach ($lead_records as $record) {
+        $rows[] = [
+            'display_name' => $record['display_name'] ?: 'Lead',
+            'user_email' => $record['user_email'],
+            'tc_type' => 'LEAD',
+            'accepted_tc_date' => $record['accepted_tc_date'],
+            'last_login' => '',
+        ];
+    }
+
     usort($rows, function($a, $b) {
         return strtotime($b['accepted_tc_date'] ?: '1970-01-01') - strtotime($a['accepted_tc_date'] ?: '1970-01-01');
     });
@@ -131,11 +175,11 @@ function tc_logins_export_xlsx() {
     // Headers row
     $header = ['User', 'Email', 'T&C Type', 'Accepted Date', 'Last Login'];
     array_unshift($rows, [
-        'display_name'     => $header[0],
-        'user_email'       => $header[1],
-        'tc_type'          => $header[2],
+        'display_name' => $header[0],
+        'user_email' => $header[1],
+        'tc_type' => $header[2],
         'accepted_tc_date' => $header[3],
-        'last_login'       => $header[4],
+        'last_login' => $header[4],
     ]);
 
     // Build sheet XML
